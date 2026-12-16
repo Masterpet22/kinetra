@@ -12,30 +12,40 @@ export function blobToDataUrl(blob) {
 
 export async function portableAuthoringProject(project) {
   const portable = serializeAuthoringProject(project);
-  const knownAssets = new Map((portable.assets || []).map((asset) => [asset.id, asset]));
-  for (const layer of portable.parts) {
-    const existing = knownAssets.get(layer.assetId);
-    if (existing?.src?.startsWith("data:")) {
-      layer.source = "asset";
-      continue;
-    }
-    const inMemory = project.assets.find((asset) => asset.id === layer.assetId);
+  const knownAssets = new Map(portable.assets.map((asset) => [asset.id, asset]));
+  const inMemoryAssets = new Map((project.assets || []).map((asset) => [asset.id, asset]));
+  const assetIds = new Set(
+    portable.parts.flatMap((layer) => [layer.assetId, ...(layer.variants || []).map((variant) => variant.assetId)])
+  );
+
+  for (const id of assetIds) {
+    const existing = knownAssets.get(id);
+    if (existing?.src?.startsWith("data:")) continue;
+    const inMemory = inMemoryAssets.get(id);
     const source = inMemory?.blob || inMemory?.src || existing?.src;
-    if (!source) throw new Error(`No se encontró el recurso ${layer.assetId}`);
-    const blob = source instanceof Blob ? source : await (await fetch(source)).blob();
+    if (!source) throw new Error(`No se encontró el recurso ${id}`);
+    let blob;
+    if (source instanceof Blob) {
+      blob = source;
+    } else {
+      const response = await fetch(source);
+      if (!response.ok) throw new Error(`No se pudo leer el recurso ${id}`);
+      blob = await response.blob();
+    }
     const asset = {
       ...existing,
-      id: layer.assetId,
-      name: existing?.name || `${layer.assetId}.png`,
+      id,
+      name: existing?.name || `${id}.png`,
       type: blob.type || existing?.type || "image/png",
       size: blob.size,
       src: await blobToDataUrl(blob)
     };
     if (existing) Object.assign(existing, asset);
     else portable.assets.push(asset);
-    knownAssets.set(asset.id, asset);
-    layer.source = "asset";
   }
+  // Blobs belong to the restored editor session, not the portable JSON.
+  for (const asset of portable.assets) delete asset.blob;
+  for (const layer of portable.parts) layer.source = "asset";
   return portable;
 }
 
